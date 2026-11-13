@@ -14,7 +14,7 @@ const { taobaoPopupKind, nativeTaobaoLoginReturn } = require('./browser-popups.c
 const { TaobaoRelayGuard, relayHelpScript, isTaobaoRelayUrl } = require('./taobao-relay.cjs');
 const { DouyinPage, snapshotScript: douyinSnapshotScript } = require('./douyin-page.cjs');
 const { resolveDouyinContext } = require('./douyin-context.cjs');
-const { YouTubeProvider } = require('./youtube-provider.cjs');
+const { YouTubeProvider, warmupScript } = require('./youtube-provider.cjs');
 const { LoginState } = require('./login-state.cjs');
 const { openFolder } = require('./task-history.cjs');
 const { snapshotScript: behanceSnapshotScript } = require('./behance-page.cjs');
@@ -382,7 +382,7 @@ class CollectorApp {
     const tab = this.initializeTab(this.tabs.select(id));
     if (previous && previous !== tab && previous.view) { previous.view.setVisible(false); this.pauseTab(previous); }
     this.ensureView(tab); tab.view.setBounds(this.browserBounds); tab.view.setVisible(true);
-    tab.view.webContents.setAudioMuted(false); this.publish(); return tab;
+    tab.view.webContents.setAudioMuted(false); this.publish(); this.scheduleYouTubeWarmup(); return tab;
   }
   switchSite(group) {
     const previous = this.tabs.active;
@@ -433,6 +433,7 @@ class CollectorApp {
     state.url = web.getURL(); state.site = siteForUrl(state.url);
     tab.url = /^https?:/.test(state.url) ? state.url : ''; tab.title = state.title = web.getTitle(); state.loading = false;
     this.publish(); clearTimeout(tab.parseTimer);
+    if (tab === this.tabs.active) this.scheduleYouTubeWarmup();
     if (this.settings.autoParse && contentKey(state.url) && (!state.result || !this.resultMatchesPage(tab)) && !state.parsing)
       tab.parseTimer = setTimeout(() => {
         if (!this.settings.autoParse || tab.closed || this.closing) return;
@@ -469,6 +470,31 @@ class CollectorApp {
     this.state.login = login.detected; this.state.loginExpired = login.expired;
     this.youtubeAuth.observe(cookies);
     this.publish();
+    this.scheduleYouTubeWarmup();
+  }
+  scheduleYouTubeWarmup() {
+    clearTimeout(this.youtubeWarmupTimer);
+    // Fixture/smoke sessions must never generate real background network traffic.
+    if (smoke || liveCheck || persistenceCheck || this.closing || !this.youtubeProvider ||
+        !this.youtubeAuth?.key || this.youtubeAuth.status === 'expired' ||
+        this.tabs.active?.state?.site !== 'youtube') return;
+    const tab = this.tabs.active, key = this.youtubeAuth.key;
+    this.youtubeWarmupTimer = setTimeout(async () => {
+      try {
+        const current = () => !this.closing && this.tabs.active === tab && !tab.closed &&
+          this.youtubeAuth.key === key && this.youtubeAuth.status !== 'expired' && tab.state.site === 'youtube';
+        if (!current() || tab.state.loading || this.youtubeProvider.users) return;
+        const configured = this.settings.proxy;
+        const proxy = await waitForPreparation(() => this.effectiveProxy('https://www.youtube.com/', configured),
+          { timeoutMs: 10000, label: '后台预热网络准备' });
+        // Read only the public routing address, without account or visitor data.
+        const remoteHost = await waitForPreparation(() => tab.view.webContents.mainFrame.executeJavaScript(warmupScript),
+          { timeoutMs: 3000, label: '后台预热页面准备' }).catch(() => '');
+        if (!current() || configured !== this.settings.proxy) return;
+        await this.youtubeProvider.warmup({ proxy, remoteHost, credentialKey: key });
+      } catch { /* Optional acceleration; ordinary parsing remains available. */ }
+    }, 500);
+    this.youtubeWarmupTimer.unref?.();
   }
   async rejectCredentials(site, key) {
     await this.updateLogin();
@@ -510,9 +536,10 @@ class CollectorApp {
       if (siteForUrl(spec.referrer) === 'behance' && site !== 'behance' && !this.externalTasks.has(spec))
         throw new Error('外部平台托管的视频默认不下载');
       const youtubeVerified = spec.command === 'download' && siteForUrl(spec.url) === 'youtube';
-      if (youtubeVerified) await this.ensureYouTube();
+      const releaseProvider = site === 'youtube' ? this.youtubeProvider.reserve() : () => {};
       let cookieFile;
       try {
+        if (youtubeVerified) await this.ensureYouTube();
         onEvent?.('log', '正在读取本次任务的登录资料…');
         cookieFile = await waitForPreparation(() => this.cookieSnapshot(site, youtubeVerified, snapshot, controller.signal),
           { signal: controller.signal, label: '读取登录资料' });
@@ -551,7 +578,7 @@ class CollectorApp {
           if (failure.code === 'AUTH_EXPIRED') await this.rejectCredentials(site, snapshot.key);
         }
         throw error;
-      } finally { controller.abort(); if (cookieFile) this.credentials.remove(cookieFile); }
+      } finally { releaseProvider(); controller.abort(); if (cookieFile) this.credentials.remove(cookieFile); }
     })();
     return this.track(handle);
   }
@@ -1106,6 +1133,7 @@ class CollectorApp {
       const previousSettings = this.settings;
       this.settings = { ...this.settings, saveDir, proxy, imageFormat: data.imageFormat, autoParse: !!data.autoParse, ...limits };
       try { await this.applyProxy(); } catch (error) { this.settings = previousSettings; throw error; }
+      this.scheduleYouTubeWarmup();
       this.queue.setLimits(limits); const saved = this.persist(); this.publish();
       if (!this.settings.autoParse) this.tabs.rows.forEach(tab => clearTimeout(tab.parseTimer));
       else if (!wasAutomatic) this.pageReady(this.tabs.active);
@@ -1116,6 +1144,7 @@ class CollectorApp {
   }
   close() {
     if (this.closing) return;
+    clearTimeout(this.youtubeWarmupTimer);
     this.closing = true; this.tabs.rows.forEach(tab => this.invalidate(tab)); this.queue.close(); this.youtubeProvider.close(); this.handles.forEach(task => task.cancel());
     this.state.error = '正在停止后台任务并保存记录…'; this.publish();
     const finish = () => {

@@ -41,7 +41,10 @@ function pythonTask(request, onEvent = () => {}, options = {}) {
     });
     child.stdin.write(JSON.stringify(request) + '\n');
   });
-  return { promise, pid: child.pid, cancel() {
+  return { promise, pid: child.pid, send(control) {
+    if (cancelled || child.exitCode !== null || !child.stdin.writable) return false;
+    child.stdin.write(JSON.stringify(control) + '\n'); return true;
+  }, cancel() {
     if (cancelled || child.exitCode !== null) return;
     cancelled = true; child.stdin.write('{"command":"cancel"}\n');
     timer = setTimeout(() => {
