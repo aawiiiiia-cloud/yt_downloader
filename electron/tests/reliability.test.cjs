@@ -66,6 +66,38 @@ test('native owner lookup validates the machine-readable identity without accoun
   assert.equal(windowsUserSid(() => Buffer.from('"DOMAIN,user","S-1-5-21-1-2-3-1001"\r\n')), 'S-1-5-21-1-2-3-1001');
   assert.throws(() => windowsUserSid(() => Buffer.from('"user","not-a-sid"')), { code: 'ACL_IDENTITY_FAILED' });
 });
+test('local account aliases require a verified machine SID and remain fail closed without it', () => {
+  const sddl = 'D:PAI(A;OICI;FA;;;LA)(A;;FR;;;LG)';
+  assert.throws(() => parseWindowsAcl(sddl), { code: 'ACL_VERIFY_FAILED' });
+  const aliases = { LA: 'S-1-5-21-1-2-3-500', LG: 'S-1-5-21-1-2-3-501' };
+  assert.deepEqual(parseWindowsAcl(sddl, aliases).rules.map(rule => rule.sid), Object.values(aliases));
+});
+test('credential protection recognizes local Administrator but rejects a guessed domain alias',
+  { skip: process.platform !== 'win32' }, t => {
+    const directory = temporary(t), sid = 'S-1-5-21-1-2-3-500';
+    for (const local of [true, false]) {
+      const run = (command, args) => {
+        if (command === 'whoami') return Buffer.from(`"${local ? os.hostname().split('.')[0].slice(0, 15) : 'UNVERIFIED-DOMAIN'}\\Administrator","${sid}"`);
+        if (args.includes('/save')) fs.writeFileSync(args[2],
+          'credentials\r\nD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;LA)\r\n', 'utf16le');
+        return Buffer.alloc(0);
+      };
+      if (local) assert.doesNotThrow(() => protectDirectory(directory, run));
+      else assert.throws(() => protectDirectory(directory, run), { code: 'ACL_VERIFY_FAILED' });
+    }
+});
+test('actual Windows credential protection accepts the current account and cleans owned files',
+  { skip: process.platform !== 'win32' }, t => {
+    const root = temporary(t), reports = [];
+    const store = new TempCredentials(root, error => reports.push(error));
+    assert.equal(store.ready, true, reports.join(', '));
+    const file = store.write('controlled fake credential');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'controlled fake credential');
+    const allowed = new Set([windowsUserSid(), 'S-1-5-18', 'S-1-5-32-544']);
+    for (const target of [store.directory, file])
+      assert.ok(windowsAcl(target).rules.every(rule => !rule.allow || allowed.has(rule.sid)));
+    store.close(); assert.equal(fs.existsSync(file), false);
+});
 test('icacls metadata reads support UTF-16 with and without a BOM and clean temporary files', t => {
   const file = path.join(temporary(t), 'credentials');
   for (const prefix of ['', '\ufeff']) {
