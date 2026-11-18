@@ -32,6 +32,7 @@ const { writeJson, Persistence } = require('./persistence.cjs');
 const { TempCredentials } = require('./temp-credentials.cjs');
 const { acquireInstance } = require('./single-instance.cjs');
 const { sourceUrl, makeRecovery, validateRecovery, recoveredSelection } = require('./task-recovery.cjs');
+const { installTextContextMenu } = require('./text-context-menu.cjs');
 
 const smoke = process.argv.includes('--collector-smoke');
 const liveCheck = process.argv.includes('--collector-live-check');
@@ -172,6 +173,7 @@ class CollectorApp {
       show: !smoke && !liveCheck && !persistenceCheck, backgroundColor: '#f4f4f4', title: 'media-dl', autoHideMenuBar: true,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
+    installTextContextMenu(this.window.webContents, this.window);
     this.browserBounds = { x: 17, y: 138, width: 1006, height: 730 };
     // Use the bundled Chromium UA for both browsing and extraction, without the app product token.
     const platform = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64';
@@ -202,6 +204,7 @@ class CollectorApp {
       contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
     this.window.contentView.addChildView(view); view.setVisible(false); view.setBounds(this.browserBounds);
     const web = view.webContents;
+    installTextContextMenu(web, this.window);
     if (tab.group === 'taobao') tab.homeScroll = new TaobaoHomeScroll(web);
     if (tab.group === 'douyin') tab.douyinPage = new DouyinPage(web);
     if (tab.group === 'instagram') tab.instagramPage = new InstagramNetwork(web);
@@ -334,6 +337,7 @@ class CollectorApp {
       fullscreen: false, fullscreenable: false, alwaysOnTop: false, skipTaskbar: false,
       title: '淘宝 · 登录 / 验证', autoHideMenuBar: true });
     const web = popup.webContents;
+    installTextContextMenu(web, popup);
     this.popups.set(popup, tab.id); web.setUserAgent(this.userAgent);
     const relayGuard = new TaobaoRelayGuard(web, () => {
       if (!popup.isDestroyed()) popup.destroy();

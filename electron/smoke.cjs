@@ -233,6 +233,7 @@ async function run(collector, profile, snapshotScript) {
     await require('./task-failure-smoke.cjs').run(collector, check, until, wait, profile);
     await require('./concurrency-smoke.cjs').run(collector, check, until, wait, profile);
     await require('./task-history-smoke.cjs').run(collector, check, until, wait, profile);
+    await require('./text-copy-smoke.cjs').run(collector, check, until);
     await require('./reliability-smoke.cjs').run(collector, check, until, wait, profile);
     collector.persist();
     const saved = fs.readFileSync(path.join(profile, 'history.json'), 'utf8');
