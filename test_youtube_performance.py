@@ -17,6 +17,8 @@ from youtube_extractor import LoggedYoutubeIE, PLAYER_CACHE, MAX_PLAYER_BYTES, p
 
 PLAYER = 'https://www.youtube.com/s/player/fad7e4e9/player_ias.vflset/en_US/base.js'
 CODE = 'var publicPlayerVersion = "fixture";'
+TV_PLAYERS = [f'https://www.youtube.com/s/player/e7620c75/tv-player-{variant}.vflset/tv-player-{variant}.js'
+              for variant in ['ias', 'es6']]
 
 
 class YouTubePerformanceTests(unittest.TestCase):
@@ -40,6 +42,34 @@ class YouTubePerformanceTests(unittest.TestCase):
                 self.assertEqual(ie._load_player('other-video', PLAYER), CODE)
                 fetch.assert_not_called()
                 self.assertTrue(any('本机缓存' in line for line in events))
+
+    def test_current_upstream_default_player_url_is_cacheable(self):
+        with self.extractor(False) as (ie, _):
+            self.assertIsNotNone(player_cache_key(ie._construct_player_url(player_id='e7620c75')))
+
+    def test_tv_player_scripts_survive_a_new_downloader_without_another_request(self):
+        for player in TV_PLAYERS:
+            with self.subTest(player=player), tempfile.TemporaryDirectory() as root:
+                with self.extractor(root) as (ie, _), mock.patch.object(ie, '_download_webpage', return_value=CODE) as fetch:
+                    self.assertIsNotNone(player_cache_key(player))
+                    self.assertEqual(ie._load_player('video', player), CODE)
+                    fetch.assert_called_once()
+                with self.extractor(root) as (ie, _), mock.patch.object(ie, '_download_webpage') as fetch:
+                    self.assertEqual(ie._load_player('other-video', player), CODE)
+                    fetch.assert_not_called()
+
+    def test_tv_script_variants_are_separate_and_unrecognized_paths_are_not_cached(self):
+        self.assertNotEqual(player_cache_key(TV_PLAYERS[0]), player_cache_key(TV_PLAYERS[1]))
+        for player in [TV_PLAYERS[0] + '?signature=secret', TV_PLAYERS[0] + '#fragment',
+                       TV_PLAYERS[0].replace('tv-player-ias.js', 'tv-player-es6.js'),
+                       TV_PLAYERS[0].replace('tv-player-ias', 'tv-player-unknown'),
+                       TV_PLAYERS[0].replace('www.youtube.com', 'untrusted.invalid')]:
+            self.assertIsNone(player_cache_key(player))
+            with self.extractor(False) as (ie, _), mock.patch.object(YoutubeIE, '_load_player', return_value=CODE):
+                with mock.patch.object(ie.cache, 'load') as load, mock.patch.object(ie.cache, 'store') as store:
+                    self.assertEqual(ie._load_player('video', player), CODE)
+                    load.assert_not_called()
+                    store.assert_not_called()
 
     def test_player_versions_and_locales_have_independent_cache_entries(self):
         with tempfile.TemporaryDirectory() as root:

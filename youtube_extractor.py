@@ -23,7 +23,9 @@ def player_cache_key(value):
         if (url.scheme != 'https' or url.hostname not in {'www.youtube.com', 'youtube.com'}
                 or url.username or url.password or url.port not in {None, 443}
                 or url.query or url.fragment or url.params
-                or not re.fullmatch(r'/s/player/[a-f0-9]{8,}/(?:[^/]+/)*base\.js', url.path, re.I)):
+                or not re.fullmatch(
+                    r'/s/player/[a-f0-9]{8,}/(?:(?:[^/]+/)*base\.js|'
+                    r'tv-player-(ias|es6)\.vflset/tv-player-\1\.js)', url.path, re.I)):
             return None
     except ValueError:
         return None

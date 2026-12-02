@@ -28,6 +28,39 @@ def make_windows_python_fixture(directory: Path, *, system_site_packages: bool) 
         f'home = {sys.base_prefix}\ninclude-system-site-packages = {str(system_site_packages).lower()}\n')
 
 
+class YoutubeRuntimeRequirementsTests(unittest.TestCase):
+    def setUp(self):
+        self.code = Path(__file__).resolve().parent
+        self.pins = json.loads((self.code / 'distribution/runtime-lock.json').read_text(encoding='utf-8'))['pythonPackages']
+
+    def test_youtube_core_minimum_includes_player_script_fix(self):
+        version = tuple(map(int, self.pins['yt-dlp'][0].split('.')))
+        self.assertGreaterEqual(version, (2026, 11, 23))
+
+    def test_source_build_and_legacy_requirements_match_portable_runtime(self):
+        source = (self.code / 'requirements.txt').read_text(encoding='utf-8').splitlines()
+        build = (self.code / 'requirements-build.txt').read_text(encoding='utf-8').splitlines()
+        for name in ('yt-dlp', 'yt-dlp-ejs'):
+            version = self.pins[name][0]
+            self.assertIn(f'{name}>={version}', source)
+            self.assertIn(f'{name}=={version}', build)
+            self.assertEqual(runtime.bootstrap.PYTHON_REQUIREMENTS[name], version)
+
+    def test_importable_old_youtube_core_is_not_accepted(self):
+        from importlib import metadata
+        pins = {'yt-dlp': self.pins['yt-dlp']}
+        with mock.patch.object(runtime, 'run', return_value=subprocess.CompletedProcess([], 0, '{}')), mock.patch.object(
+                metadata, 'version', return_value='2026.8.19'):
+            self.assertIn('yt-dlp', runtime.package_state(pins))
+
+    def test_newer_healthy_youtube_core_is_preserved(self):
+        from importlib import metadata
+        pins = {'yt-dlp': self.pins['yt-dlp']}
+        with mock.patch.object(runtime, 'run', return_value=subprocess.CompletedProcess([], 0, '{}')), mock.patch.object(
+                metadata, 'version', return_value='2026.12.1'):
+            self.assertEqual(runtime.package_state(pins), {})
+
+
 class RuntimeSetupTests(unittest.TestCase):
     def test_working_packages_are_never_reinstalled_or_upgraded(self):
         with mock.patch.object(runtime, 'package_state', return_value={}), mock.patch.object(runtime.subprocess, 'run') as install:
