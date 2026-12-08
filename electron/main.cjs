@@ -17,7 +17,7 @@ const { DouyinPage, snapshotScript: douyinSnapshotScript } = require('./douyin-p
 const { resolveDouyinContext } = require('./douyin-context.cjs');
 const { YouTubeProvider } = require('./youtube-provider.cjs');
 const { LoginState } = require('./login-state.cjs');
-const { openFolder } = require('./task-history.cjs');
+const { openFolder, taskOutputFiles } = require('./task-history.cjs');
 const { snapshotScript: behanceSnapshotScript } = require('./behance-page.cjs');
 const { externalEntries, externalUrl, collectVimeo } = require('./external-media.cjs');
 const { snapshotScript: taobaoSnapshotScript } = require('./taobao-page.cjs');
@@ -1133,7 +1133,8 @@ class CollectorApp {
     if (method === 'open-folder') {
       const task = data.id ? this.queue.tasks.find(t => t.id === String(data.id)) : null;
       if (data.id && !task) throw new Error('该任务记录已清除。');
-      return openFolder(data.id ? task.result?.folder : this.settings.saveDir, folder => shell.openPath(folder), !!data.id);
+      return openFolder(data.id ? task.result?.folder : this.settings.saveDir, folder => shell.openPath(folder), !!data.id,
+        { files: taskOutputFiles(task), showItemInFolder: file => shell.showItemInFolder(file) });
     }
     if (method === 'settings') {
       const proxy = String(data.proxy || '').trim();

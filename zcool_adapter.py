@@ -167,4 +167,4 @@ def download_work(collector, url, folder):
         transfer_progress=lambda data: collector.emit('progress', data))
     _, paths = writer.download_post(XhsPost(item['id'], item['title'], '', item['author'], item['url'], images), folder)
     collector.check_cancel()
-    return {'count': len(paths), 'folder': str(paths[0].parent)}
+    return {'count': len(paths), 'folder': str(paths[0].parent), 'files': [str(path) for path in paths]}

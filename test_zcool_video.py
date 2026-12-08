@@ -125,14 +125,23 @@ class ZcoolVideoTests(unittest.TestCase):
 
     def test_real_yt_dlp_download_saves_the_exact_muxed_fixture(self):
         with tempfile.TemporaryDirectory() as folder,mock.patch('requests.Session.get',side_effect=serve):
-            result=service(kind='video',mediaId='video-123',formatId='mp4',settings={'saveDir':folder}).download()
+            events=[]
+            worker=service(kind='video',mediaId='video-123',formatId='mp4',settings={'saveDir':folder})
+            worker.emit=lambda kind,data:events.append((kind,data))
+            result=worker.download()
             files=list(Path(folder).glob('*.mp4'));self.assertEqual(len(files),1)
             self.assertEqual(files[0].read_bytes(),FIXTURE.read_bytes());self.assertEqual(result['count'],1)
+            self.assertEqual(result['files'], [str(files[0].resolve())])
+            progress=[data for kind,data in events if kind=='progress']
+            self.assertTrue(any(data.get('status')=='video-finished' and data.get('percent')==95 for data in progress))
+            self.assertTrue(all(data.get('percent') is None or data['percent']<100 for data in progress))
 
     def test_audio_only_uses_existing_ffmpeg_postprocessor(self):
         with tempfile.TemporaryDirectory() as folder,mock.patch('requests.Session.get',side_effect=serve):
-            service(kind='video',mediaId='video-123',settings={'saveDir':folder,'audioOnly':True}).download()
-            self.assertEqual(len(list(Path(folder).glob('*.mp3'))),1)
+            result = service(kind='video',mediaId='video-123',settings={'saveDir':folder,'audioOnly':True}).download()
+            files = list(Path(folder).glob('*.mp3'))
+            self.assertEqual(len(files),1)
+            self.assertEqual(result['files'], [str(files[0].resolve())])
 
     def test_html_responses_are_not_saved_as_completed_video(self):
         with tempfile.TemporaryDirectory() as folder,mock.patch('requests.Session.get',return_value=response(b'<html>verify</html>',headers={'Content-Type':'text/html'})):
@@ -152,7 +161,7 @@ class ZcoolVideoTests(unittest.TestCase):
     def test_cancelling_a_running_download_never_produces_a_completed_mp4(self):
         with tempfile.TemporaryDirectory() as folder,mock.patch('requests.Session.get',side_effect=serve):
             worker=service(kind='video',mediaId='video-123',settings={'saveDir':folder})
-            worker.emit=lambda kind,data:worker.cancel.set() if kind=='progress' and data.get('status')=='downloading' else None
+            worker.emit=lambda kind,data:worker.cancel.set() if kind=='progress' and data.get('status')=='video-receiving' else None
             with self.assertRaises(Exception): worker.download()
             self.assertTrue(worker.cancel.is_set());self.assertFalse(list(Path(folder).glob('*.mp4')))
 

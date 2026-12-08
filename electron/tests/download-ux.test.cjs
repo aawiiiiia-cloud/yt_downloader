@@ -38,6 +38,33 @@ for (const site of ['youtube','bilibili','xiaohongshu','vimeo','douyin','behance
     assert.equal(task.status,'completed');assert.equal(task.speed,null);assert.equal(task.speedUpdatedAt,null);
   });
 }
+test('video and audio phases show real speed; only completed tasks can show 100%', async () => {
+  let emit, finish;
+  const queue=new DownloadQueue((_s,cb)=>{emit=cb;return {promise:new Promise(r=>finish=r),cancel(){}};},()=>{});
+  queue.add({url:'https://www.bilibili.com/video/BVfixture'},'fixture');
+  const task=queue.tasks[0];
+  for (const [detail,percent,stage] of [['video-receiving',24,'正在下载视频'],['audio-receiving',71,'正在下载音频']]) {
+    emit('progress',{status:detail,percent,speed:1024,eta:5,downloadedBytes:100});
+    assert.equal(taskProgress(task).stage,stage);assert.equal(taskSpeed(task),'1.0 KB/s');assert.equal(task.eta,5);
+  }
+  emit('progress',{status:'audio-connecting',percent:47.5,speed:1024});
+  assert.equal(taskSpeed(task),'等待连接');assert.equal(task.speed,null);
+  emit('progress',{status:'processing',percent:95,speed:1024});
+  assert.equal(taskProgress(task).text,'95%');assert.equal(taskSpeed(task),'正在合并或转换');
+  for(const status of ['running','failed','cancelled','cancelling'])
+    assert.equal(taskProgress({status,percent:100}).text,'99%');
+  finish({});await tick();assert.equal(taskProgress(task).text,'100%');
+});
+test('certificate failure after video transfer retains partial progress instead of showing completion', async () => {
+  let emit, fail;
+  const queue=new DownloadQueue((_s,cb)=>{emit=cb;return {promise:new Promise((_r,j)=>fail=j),cancel(){}};},()=>{});
+  queue.add({url:'https://www.bilibili.com/video/BVfixture'},'fixture');
+  emit('progress',{status:'video-finished',percent:47.5,downloadedBytes:100});
+  emit('progress',{status:'audio-connecting',percent:47.5});
+  fail(new Error('CERTIFICATE_VERIFY_FAILED'));await tick();
+  const task=queue.tasks[0];assert.equal(task.failure.code,'CERTIFICATE_ERROR');
+  assert.equal(taskProgress(task).text,'48%');assert.equal(task.status,'failed');
+});
 function fixtureHost(reduced=false) {
   const events=new Map(),timers=new Map(),icons=[],animations=[];let next=0;
   function node(rect={left:210,right:310,top:30,width:100,height:40}) {

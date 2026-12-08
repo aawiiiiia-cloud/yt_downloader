@@ -182,7 +182,7 @@ def browser_post(url: str, context: dict | None):
 
 def browser_bilibili(url: str, context: dict | None, ydl):
     """Use the actual browser's player response when the site's HTML differs for HTTP clients."""
-    from yt_dlp.extractor.bilibili import BiliBiliIE
+    from bilibili_media import BiliBiliBackupIE
     match = re.search(r"/video/(BV[0-9A-Za-z]+)", url)
     if not match or not context or context.get("videoId") != match[1]:
         return None
@@ -192,15 +192,9 @@ def browser_bilibili(url: str, context: dict | None, ydl):
     play_info = context.get("playInfo") or {}
     if not isinstance(play_info, dict):
         return None
-    formats = BiliBiliIE(ydl).extract_formats(play_info)
+    formats = BiliBiliBackupIE(ydl).extract_formats(play_info)
     if not formats:
         return None
-    for item in formats:
-        parsed = urlparse(str(item.get("url") or ""))
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme not in {"https", "http"} or not any(host == domain or host.endswith('.' + domain)
-            for domain in ("bilivideo.com", "bilivideo.cn", "bilibili.com", "akamaized.net", "biliapi.net")):
-            raise ValueError("播放器资源地址不属于受支持的 B站素材域名，请刷新重试")
     video = context.get("video") or {}
     parts = []
     for page in (video.get("pages") or [])[:200]:
@@ -310,6 +304,48 @@ class Collector:
         self.provider = None
         self.reported_formats = set()
         self.last_error = None
+        self.media_formats = {}
+        self.media_received = {}
+        self.output_files = []
+
+    def prepare_media_progress(self, info):
+        formats = info.get('requested_formats') or [info]
+        self.media_formats = {str(item.get('format_id') or ''): item for item in formats}
+        self.media_received = {}
+
+    def media_percent(self):
+        if not self.media_formats:
+            return None
+        return min(95, 95 * sum(row[0] for row in self.media_received.values()) / len(self.media_formats))
+
+    def media_connecting(self, kind):
+        self.check_cancel()
+        self.emit('progress', {'status': f'{kind}-connecting', 'percent': self.media_percent(),
+                               'speed': None, 'eta': None,
+                               'downloadedBytes': sum(row[1] for row in self.media_received.values())})
+
+    def configure_media_progress(self, ydl):
+        from yt_dlp.postprocessor.common import PostProcessor
+        collector = self
+
+        class CollectorProgressPP(PostProcessor):
+            def run(self, info):
+                collector.check_cancel()
+                collector.prepare_media_progress(info)
+                return [], info
+
+        class CollectorOutputPP(PostProcessor):
+            def run(self, info):
+                collector.check_cancel()
+                filename = info.get('filepath')
+                if isinstance(filename, str) and filename and Path(filename).is_file():
+                    filename = str(Path(filename).resolve())
+                    if filename not in collector.output_files:
+                        collector.output_files.append(filename)
+                return [], info
+
+        ydl.add_post_processor(CollectorProgressPP(ydl), when='before_dl')
+        ydl.add_post_processor(CollectorOutputPP(ydl), when='after_move')
 
     def check_cancel(self):
         if self.cancel.is_set():
@@ -377,21 +413,32 @@ class Collector:
         total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
         info = data.get("info_dict") or {}
         identifier = info.get("format_id")
+        audio = info.get('vcodec') == 'none'
         if identifier and identifier not in self.reported_formats:
             self.reported_formats.add(identifier)
-            self.log(f"[格式] {identifier} · {info.get('width', '?')}×{info.get('height', '?')} · {info.get('fps', '?')}fps")
+            if audio:
+                self.log(f"[音频] {identifier} · {info.get('acodec') or '音轨'}")
+            else:
+                self.log(f"[格式] {identifier} · {info.get('width', '?')}×{info.get('height', '?')} · {info.get('fps', '?')}fps")
         receiving = data.get("status") == "downloading"
         downloaded = data.get("downloaded_bytes") or 0
-        self.emit("progress", {"percent": min(100, downloaded / total * 100) if total else None,
-                               "status": data.get("status"),
+        fraction = min(1, downloaded / total) if total else 0
+        finished = data.get('status') == 'finished'
+        self.media_received[str(identifier or '')] = (1 if finished else fraction, downloaded)
+        status = ('audio' if audio else 'video') + ('-finished' if finished else '-receiving')
+        percent = self.media_percent() if total or finished else None
+        self.emit("progress", {"percent": percent,
+                               "status": status,
                                "speed": data.get("speed") if receiving else None,
                                "eta": data.get("eta") if receiving else None,
-                               "downloadedBytes": downloaded, "totalBytes": total or None,
+                               "downloadedBytes": sum(row[1] for row in self.media_received.values()), "totalBytes": total or None,
                                "height": info.get("height"), "formatId": info.get("format_id")})
 
-    def postprocess(self, _data):
+    def postprocess(self, data):
         self.check_cancel()
-        self.emit("progress", {"status": "processing", "percent": 100, "speed": None, "eta": None})
+        if data.get('postprocessor') in {'CollectorProgress', 'CollectorOutput'}:
+            return
+        self.emit("progress", {"status": "processing", "percent": self.media_percent(), "speed": None, "eta": None})
 
     def xhs_downloader(self):
         from xhs_image_downloader import XhsImageDownloader
@@ -486,6 +533,14 @@ class Collector:
         return {"site": site_for_url(url), "url": url, "items": items}
 
     def download(self) -> dict:
+        self.output_files = []
+        result = self._download()
+        self.check_cancel()
+        if self.output_files:
+            result['files'] = list(self.output_files)
+        return result
+
+    def _download(self) -> dict:
         import yt_dlp
         from xhs_image_downloader import XhsVideoPost
         url = checked_url(self.request["url"])
@@ -531,7 +586,7 @@ class Collector:
                 if not images:
                     raise ValueError("请至少选择一张图片")
                 _post, paths = downloader.download_post(replace(post, images=images), folder)
-                return {"count": len(paths), "folder": str(paths[0].parent)}
+                return {"count": len(paths), "folder": str(paths[0].parent), "files": [str(path) for path in paths]}
             except XhsVideoPost as exc:
                 raise ValueError("笔记内容已变化，请重新解析") from exc
         options = self.options(url)
@@ -545,6 +600,7 @@ class Collector:
             options["format"] = selected_video_format(url, identifier, bool(self.request.get('formatHasAudio')))
         with yt_dlp.YoutubeDL(options) as ydl:
             self.configure_extractors(ydl, url)
+            self.configure_media_progress(ydl)
             loaded = browser_bilibili(url, self.request.get("context"), ydl) if site_for_url(url) == 'bilibili' else (
                 browser_douyin(url, self.request.get('context'), ydl) if site_for_url(url) == 'douyin' else None)
             if site_for_url(url) == 'vimeo':
@@ -563,7 +619,10 @@ class Collector:
         return {"folder": str(folder), "count": 1}
 
     def configure_extractors(self, ydl, url):
-        if site_for_url(url) == 'youtube':
+        if site_for_url(url) == 'bilibili':
+            from bilibili_media import install_fallback
+            install_fallback(ydl, self.check_cancel, self.log, self.media_connecting)
+        elif site_for_url(url) == 'youtube':
             from youtube_extractor import LoggedYoutubeIE
             ydl.add_info_extractor(LoggedYoutubeIE(ydl))
         elif site_for_url(url) == 'vimeo':

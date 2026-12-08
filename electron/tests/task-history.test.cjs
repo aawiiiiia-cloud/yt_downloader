@@ -1,9 +1,102 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const { openFolder } = require('../task-history.cjs');
+const { openFolder, taskOutputFiles } = require('../task-history.cjs');
 const { DownloadQueue } = require('../model.cjs');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+function outputFixture(t) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'media-dl-reveal-'));
+  const final = path.join(folder, '\u5408\u5e76\u6210\u54c1 [BVfixture].mp4');
+  const partial = path.join(folder, 'fixture.f100029.mp4');
+  fs.writeFileSync(final, 'merged media'); fs.writeFileSync(partial, 'video only');
+  t.after(() => { fs.unlinkSync(final); fs.unlinkSync(partial); fs.rmdirSync(folder); });
+  return { folder, final, partial };
+}
+
+test('a task reveals its recorded final file instead of merely opening the folder', async t => {
+  const { folder, final, partial } = outputFixture(t); const opened = [], revealed = [];
+  const task = { result: { folder, files: [final] }, logs: [`[download] Destination: ${partial}`] };
+  await openFolder(folder, value => opened.push(value), true,
+    { files: taskOutputFiles(task), showItemInFolder: value => revealed.push(value) });
+  assert.deepEqual(revealed, [final]); assert.deepEqual(opened, []);
+  assert.equal(fs.readFileSync(partial, 'utf8'), 'video only');
+});
+
+test('legacy merge and audio extraction logs reveal the final output, not intermediate streams', async t => {
+  const { folder, final, partial } = outputFixture(t);
+  for (const log of [`[Merger] Merging formats into "${final}"`, `[ExtractAudio] Destination: ${final}`]) {
+    const task = { result: { folder }, logs: [`[download] Destination: ${partial}`, log,
+      `Deleting original file ${partial} (pass -k to keep)`] };
+    const revealed = [];
+    await openFolder(folder, () => assert.fail('must select the final file'), true,
+      { files: taskOutputFiles(task), showItemInFolder: value => revealed.push(value) });
+    assert.deepEqual(revealed, [final]);
+  }
+  assert.deepEqual(taskOutputFiles({ logs: [`[download] Destination: ${partial}`] }), []);
+  assert.deepEqual(taskOutputFiles({ result: { files: [] }, logs: [`[Merger] Merging formats into "${final}"`] }), []);
+});
+
+test('a collection selects the first remaining recorded file and never an unrelated directory entry', async t => {
+  const { folder, final } = outputFixture(t); let revealed;
+  await openFolder(folder, () => assert.fail('an existing output should be selected'), true,
+    { files: [path.join(folder, 'deleted.png'), final], showItemInFolder: value => { revealed = value; } });
+  assert.equal(revealed, final);
+});
+
+test('missing outputs and paths outside the task directory fall back to opening its directory', async t => {
+  const { folder } = outputFixture(t); let opened = 0;
+  for (const files of [[], [path.join(folder, 'missing.mp4')], [folder], ['relative.mp4'],
+    [path.join(folder, '..', 'other-task.mp4')], [null, {}]]) {
+    await openFolder(folder, value => { assert.equal(value, folder); opened++; return ''; }, true,
+      { files, showItemInFolder: () => assert.fail('must not reveal an unrelated or missing file') });
+  }
+  assert.equal(opened, 6);
+});
+
+test('the global save-directory button still opens only the directory', async t => {
+  const { folder, final } = outputFixture(t); let opened;
+  await openFolder(folder, value => { opened = value; return ''; }, false,
+    { files: [final], showItemInFolder: () => assert.fail('global opener must not select a file') });
+  assert.equal(opened, folder);
+});
+
+test('reveal failures retain safe inline errors without exposing OS diagnostics', async t => {
+  const { folder, final } = outputFixture(t);
+  await assert.rejects(openFolder(folder, () => '', true,
+    { files: [final], showItemInFolder: () => { throw new Error('private OS diagnostic'); } }),
+    error => /\u65e0\u6cd5\u6253\u5f00\u76ee\u5f55/.test(error.message) && !error.message.includes('diagnostic'));
+});
+
+test('the actual task button route selects legacy and new outputs while the global route only opens the folder', async t => {
+  const { folder, final, partial } = outputFixture(t);
+  const mainPath = path.resolve(__dirname, '../main.cjs');
+  const localRequire = require('node:module').createRequire(mainPath);
+  const opened = [], revealed = [], moduleObject = { exports: {} };
+  const app = { setName() {}, setPath() {}, on() {}, quit() {},
+    requestSingleInstanceLock() { return true; }, whenReady() { return new Promise(() => {}); } };
+  const shell = { openPath(file) { opened.push(file); return ''; },
+    showItemInFolder(file) { revealed.push(file); } };
+  require('node:vm').runInNewContext(fs.readFileSync(mainPath, 'utf8'), {
+    require: name => name === 'electron' ? { app, shell } : localRequire(name),
+    module: moduleObject, __dirname: path.dirname(mainPath), process, console, URL,
+    AbortController, setTimeout, clearTimeout, setInterval, clearInterval, Buffer,
+  }, { filename: mainPath });
+  const collector = Object.assign(Object.create(moduleObject.exports.CollectorApp.prototype), {
+    queue: { tasks: [
+      { id: 'new', result: { folder, files: [final] }, logs: [] },
+      { id: 'old', result: { folder }, logs: [`[download] Destination: ${partial}`,
+        `[Merger] Merging formats into "${final}"`] },
+    ] }, settings: { saveDir: folder },
+  });
+  await collector.invoke('open-folder', { id: 'new' });
+  await collector.invoke('open-folder', { id: 'old' });
+  assert.deepEqual(revealed, [final, final]); assert.deepEqual(opened, []);
+  await collector.invoke('open-folder');
+  assert.deepEqual(opened, [folder]); assert.deepEqual(revealed, [final, final]);
+  await assert.rejects(collector.invoke('open-folder', { id: 'gone' }));
+  assert.deepEqual(opened, [folder]);
+});
 
 test('clearing terminal records preserves running, cancelling and queued jobs and their handles', async () => {
   let changed = 0; const jobs = [];

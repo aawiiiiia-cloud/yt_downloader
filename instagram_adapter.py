@@ -392,7 +392,7 @@ def download_post(collector, url, folder):
             transfer_progress=lambda data: collector.emit('progress', data))
         writer.check_cancel = collector.check_cancel
         _, paths = writer.download_post(replace(post.image_post(), images=images), folder)
-        return {'count': len(paths), 'folder': str(paths[0].parent)}
+        return {'count': len(paths), 'folder': str(paths[0].parent), 'files': [str(path) for path in paths]}
     row = next((row for row in post.rows if row.get('video_url') and
                 str(row['media_id']) == str(collector.request.get('mediaId') or '')), None)
     if row is None:
@@ -401,6 +401,7 @@ def download_post(collector, url, folder):
     identifier = str(collector.request.get('formatId') or '')
     with yt_dlp.YoutubeDL(options) as ydl:
         guarded_ydl(ydl, collector.check_cancel)
+        collector.configure_media_progress(ydl)
         info = video_info(post, row, ydl)
         if identifier and not settings.get('audioOnly'):
             if identifier not in {str(row.get('format_id')) for row in info['formats']}:

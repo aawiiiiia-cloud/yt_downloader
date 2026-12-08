@@ -12,6 +12,9 @@ test('download failures expose actionable categories without guessing why an HTT
     ['HTTP Error 429: Too Many Requests', 'RATE_LIMITED'],
     ['Read timed out', 'NETWORK_TIMEOUT'],
     ['Connection reset by peer', 'NETWORK_ERROR'],
+    ['[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain', 'CERTIFICATE_ERROR'],
+    ['CertificateVerifyError: certificate verify failed', 'CERTIFICATE_ERROR'],
+    ['net::ERR_CERT_AUTHORITY_INVALID', 'CERTIFICATE_ERROR'],
     ['HTTP Error 503: Service Unavailable', 'SERVER_ERROR'],
     ['This video has been deleted by the uploader', 'CONTENT_DELETED'],
     ['视频已下架', 'CONTENT_DELETED'],
@@ -42,6 +45,7 @@ test('structured causes survive worker messages and sensitive URLs and headers a
   assert.equal(error.code, 'NETWORK_TIMEOUT'); assert.match(error.message, /网络连接超时/);
   assert.equal(failureError({ message: 'request failed', httpStatus: 429 }).code, 'RATE_LIMITED');
   assert.equal(failureError({ message: 'permission denied', kind: 'filesystem' }).code, 'SAVE_FAILED');
+  assert.equal(failureError({ message: 'wrapped connection error', kind: 'certificate' }).code, 'CERTIFICATE_ERROR');
   assert.equal(failureError({ message: 'Read timed out; earlier warning: cookies have expired', kind: 'timeout' }).code, 'NETWORK_TIMEOUT');
   assert.equal(failureError({ message: 'HTTP Error 403: Forbidden', httpStatus: 403 }).code, 'ACCESS_DENIED');
   const text = safeDetail('ERROR: https://user:password@cdn.invalid/secret-path?signature=private\nAuthorization: Bearer secret\nCookie: SESSDATA=secret');
@@ -51,6 +55,8 @@ test('only final error evidence can refine a generic failure; an earlier warning
   const logs = ['WARNING: account cookies have expired', '[download] retrying', 'ERROR: HTTP Error 429: Too Many Requests'];
   assert.equal(classifyFailure(new Error('下载未完成，请查看任务日志后重试'), logs).code, 'RATE_LIMITED');
   assert.equal(classifyFailure(new Error('unknown'), logs.slice(0, 1)).code, 'UNKNOWN');
+  assert.equal(classifyFailure(new Error('下载未完成'), ['ERROR: CERTIFICATE_VERIFY_FAILED']).code, 'CERTIFICATE_ERROR');
+  assert.equal(classifyFailure(new Error('HTTP Error 429'), ['WARNING: CERTIFICATE_VERIFY_FAILED; recovered']).code, 'RATE_LIMITED');
 });
 test('task cards retain classified reasons and raw redacted details; retries use a fresh task', async () => {
   let attempt = 0;

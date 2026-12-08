@@ -230,7 +230,7 @@ class DownloadQueue {
           task.percent = data.percent == null || !Number.isFinite(percent) ? null : Math.max(0, Math.min(100, percent));
           task.detail = data.status; task.downloadedBytes = Math.max(0, Number(data.downloadedBytes) || 0);
           const speed = Number(data.speed), eta = Number(data.eta);
-          const receiving = ['downloading', 'image-receiving'].includes(data.status);
+          const receiving = ['downloading', 'image-receiving', 'video-receiving', 'audio-receiving'].includes(data.status);
           task.speed = receiving && data.speed != null && Number.isFinite(speed) && speed >= 0 ? speed : null;
           task.speedUpdatedAt = task.speed == null ? null : Date.now();
           task.eta = receiving && data.eta != null && Number.isFinite(eta) && eta >= 0 ? eta : null;

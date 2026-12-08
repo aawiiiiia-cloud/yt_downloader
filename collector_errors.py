@@ -2,6 +2,7 @@
 from __future__ import annotations
 import errno
 import re
+import ssl
 from urllib.parse import urlsplit
 
 
@@ -32,6 +33,8 @@ def error_payload(error):
             messages.append(message)
         if isinstance(current, TimeoutError):
             result.setdefault('kind', 'timeout')
+        if isinstance(current, ssl.SSLCertVerificationError) or type(current).__name__ == 'CertificateVerifyError':
+            result['kind'] = 'certificate'
         if isinstance(current, OSError) and ((current.errno is not None and getattr(current, 'filename', None)) or current.errno == errno.ENOSPC):
             result.setdefault('kind', 'filesystem')
         for status in (getattr(current, 'status', None), getattr(current, 'code', None), getattr(getattr(current, 'response', None), 'status', None)):

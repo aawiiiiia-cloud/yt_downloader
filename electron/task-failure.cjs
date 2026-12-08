@@ -5,6 +5,7 @@ const REASONS = {
   AUTH_REQUIRED: ['需要登录', '未检测到可用的登录凭证，请先登录后重试。'],
   NETWORK_TIMEOUT: ['网络超时', '网络连接超时，请检查网络或代理后重试。'],
   NETWORK_ERROR: ['网络连接失败', '网络连接失败，请检查网络或代理后重试。'],
+  CERTIFICATE_ERROR: ['安全证书校验失败', '下载资源的安全证书校验失败，请检查代理或安全软件的 HTTPS 检查设置，或刷新页面重新解析后重试。'],
   RATE_LIMITED: ['网站限流', '请求过于频繁，已被网站限流，请稍后重试。'],
   VERIFICATION_REQUIRED: ['需要网站验证', '网站要求验证，请先在左侧完成验证后重试。'],
   CONTENT_DELETED: ['视频已删除', '视频已删除或下架，无法下载。'],
@@ -45,6 +46,7 @@ function classifyFailure(error, logs = [], { hadCredentials = false } = {}) {
     if (generic && terminal) text += '\n' + terminal;
     const status = Number(data.httpStatus) || Number(text.match(/(?:HTTP(?: Error|Error)?[:\s]+|status(?: code)?[:\s]+)([45]\d\d)\b/i)?.[1]);
     if (data.kind === 'filesystem') code = 'SAVE_FAILED';
+    else if (data.kind === 'certificate' || /certificate_verify_failed|certificateverifyerror|self[- ]signed certificate|certificate verify failed|unable to (?:get|verify) (?:local issuer|the first) certificate|ERR_CERT_|证书校验失败/i.test(text)) code = 'CERTIFICATE_ERROR';
     else if (status === 429 || /too many requests|rate[ -]?limit|请求过于频繁|访问过于频繁|操作过于频繁|被.{0,6}限流/i.test(text)) code = 'RATE_LIMITED';
     else if (status >= 500 && status <= 599) code = 'SERVER_ERROR';
     else if (data.kind === 'timeout' || ['ETIMEDOUT', 'ESOCKETTIMEDOUT'].includes(code) || /timed?[_ -]?out|timeout|超时/i.test(text)) code = 'NETWORK_TIMEOUT';

@@ -245,4 +245,4 @@ def download_product(collector, url, folder):
     post = XhsPost(parse_qs(urlparse(url).query)['id'][0], item['title'], '', '', product_url(url), images)
     _, paths = writer.download_post(post, folder)
     collector.check_cancel()
-    return {'count': len(paths), 'folder': str(paths[0].parent)}
+    return {'count': len(paths), 'folder': str(paths[0].parent), 'files': [str(path) for path in paths]}

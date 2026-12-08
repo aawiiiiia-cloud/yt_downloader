@@ -304,6 +304,7 @@ def resolve_video(collector, source_url, target, key, title, download=False):
             raise ValueError('尚未取得此视频的可下载画质')
         info.update(id=f'{project_id(source_url)}_{key}', title=title)
         if download:
+            collector.configure_media_progress(ydl)
             ydl.process_ie_result(info, download=True)
         return info
 
@@ -334,7 +335,7 @@ def download_project(collector, url, folder):
                 collector.emit('progress', {'status': 'downloading', 'percent': completed / len(images) * 100, 'name': name})
             writer.item_progress = progress
             _, paths = writer.download_post(replace(post, images=images), folder)
-            return {'count': len(paths), 'folder': str(paths[0].parent)}
+            return {'count': len(paths), 'folder': str(paths[0].parent), 'files': [str(path) for path in paths]}
         wanted = str(collector.request.get('mediaId') or '')
         for key, target, _module in project.videos():
             if key == wanted:

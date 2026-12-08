@@ -272,6 +272,7 @@ def download_video(collector, url, folder):
     options.update(retries=2, socket_timeout=15)
     collector.log(f'正在下载站酷视频 {index}，使用网页实际提供的 MP4。')
     with VideoSession(collector) as session, yt_dlp.YoutubeDL(options) as ydl:
+        collector.configure_media_progress(ydl)
         info = video_info(collector, url, row, index, session.probe(row['url']))
         ydl.urlopen = session.urlopen
         ydl.process_ie_result(info, download=True)
