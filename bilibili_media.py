@@ -12,50 +12,70 @@ def media_url(value):
     parsed = urlparse(str(value or ''))
     host = (parsed.hostname or '').lower()
     domains = ('bilivideo.com', 'bilivideo.cn', 'bilibili.com', 'akamaized.net', 'biliapi.net')
-    if (parsed.scheme not in {'https', 'http'} or parsed.username or parsed.password
+    if (parsed.scheme not in {'https', 'http'} or parsed.username is not None or parsed.password is not None
             or parsed.port not in {None, 443 if parsed.scheme == 'https' else 80}
             or not any(host == domain or host.endswith('.' + domain) for domain in domains)):
         raise ValueError('B站播放器资源地址不属于支持的素材域名，请刷新后重新解析')
     return parsed._replace(scheme='https', netloc=host).geturl()
 
 
-def player_streams(play_info):
-    dash = play_info.get('dash') or {}
-    for key in ('video', 'audio'):
-        for item in dash.get(key) or []:
-            if isinstance(item, dict):
-                yield item, key
-    for item in (dash.get('dolby') or {}).get('audio') or []:
-        if isinstance(item, dict):
-            yield item, 'audio'
-    flac = (dash.get('flac') or {}).get('audio')
-    if isinstance(flac, dict):
-        yield flac, 'audio'
-    for item in play_info.get('durl') or []:
-        if isinstance(item, dict):
-            yield item, 'video'
-
-
-def player_backups(play_info):
-    result = {}
-    for stream, kind in player_streams(play_info):
-        primary = stream.get('baseUrl') or stream.get('base_url') or stream.get('url')
-        if not primary:
+def stream_urls(row):
+    values = [row.get(key) for key in ('baseUrl', 'base_url', 'url')]
+    for key in ('backupUrl', 'backup_url'):
+        backups = row.get(key)
+        if isinstance(backups, str):
+            values.append(backups)
+        elif isinstance(backups, (list, tuple)):
+            values.extend(backups[:8])
+    urls = []
+    for value in values:
+        if not isinstance(value, str) or not value:
             continue
-        primary = media_url(primary)
-        candidates = [primary]
-        for field in ('backupUrl', 'backup_url'):
-            values = stream.get(field) or []
-            if isinstance(values, str):
-                values = [values]
-            if not isinstance(values, (list, tuple)):
-                raise ValueError('B站播放器备用资源格式异常，请刷新页面重新解析')
-            for value in values[:8]:
-                candidate = media_url(value)
-                if candidate not in candidates and len(candidates) < 8:
-                    candidates.append(candidate)
-        result[primary] = (tuple(candidates), kind)
-    return result
+        try:
+            url = media_url(value)
+        except ValueError:
+            continue
+        if url not in urls:
+            urls.append(url)
+            if len(urls) == 8:
+                break
+    return tuple(urls)
+
+
+def prepare_player_info(play_info):
+    streams = {}
+    rejected = False
+
+    def clean_rows(rows, kind, *, fragments=False):
+        nonlocal rejected
+        cleaned, group = [], {}
+        for row in rows or ():
+            urls = stream_urls(row) if isinstance(row, dict) else ()
+            if not urls:
+                rejected = True
+                if fragments:  # durl rows are successive pieces of one format.
+                    return []
+                continue
+            item = {k: v for k, v in row.items() if k not in ('baseUrl', 'base_url', 'url', 'backupUrl', 'backup_url')}
+            item['url' if fragments else 'baseUrl'] = urls[0]
+            cleaned.append(item)
+            group[urls[0]] = (urls, kind)
+        streams.update(group)
+        return cleaned
+
+    dash = dict(play_info.get('dash') or {})
+    for kind in ('video', 'audio'):
+        dash[kind] = clean_rows(dash.get(kind), kind)
+    for key in ('dolby', 'flac'):
+        section = dash.get(key) or {}
+        if section.get('audio'):
+            audio = section['audio']
+            rows = clean_rows([audio] if key == 'flac' else audio, 'audio')
+            dash[key] = {**section, 'audio': next(iter(rows), None) if key == 'flac' else rows}
+    cleaned = {**play_info, 'dash': dash, 'durl': clean_rows(play_info.get('durl'), 'video', fragments=True)}
+    if rejected and not streams:
+        raise ValueError('B站播放器没有可用的媒体地址：主地址和备用地址均缺失或未通过安全校验，请刷新后重新解析')
+    return cleaned, streams
 
 
 class BilibiliMediaFallback:
@@ -118,8 +138,8 @@ class BiliBiliBackupIE(BiliBiliIE):
         return BiliBiliIE.ie_key()
 
     def extract_formats(self, play_info):
-        streams = player_backups(play_info)
-        formats = super().extract_formats(play_info)
+        cleaned, streams = prepare_player_info(play_info)
+        formats = super().extract_formats(cleaned)
         for item in formats:
             item['url'] = media_url(item.get('url'))
             for fragment in item.get('fragments') or []:

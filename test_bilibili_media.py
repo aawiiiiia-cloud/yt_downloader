@@ -18,7 +18,7 @@ from yt_dlp.networking import Request, Response
 from yt_dlp.networking.common import RequestDirector
 from yt_dlp.networking.exceptions import CertificateVerifyError, HTTPError, TransportError
 
-from bilibili_media import BilibiliMediaFallback, BiliBiliBackupIE, media_url, player_backups
+from bilibili_media import BilibiliMediaFallback, BiliBiliBackupIE, media_url, prepare_player_info
 from collector_core import Cancelled, Collector, browser_bilibili
 from collector_errors import error_payload
 
@@ -36,7 +36,7 @@ class BackupTests(unittest.TestCase):
     def fallback(self, opener):
         self.logs, self.phases = [], []
         fallback = BilibiliMediaFallback(opener, lambda: None, self.logs.append, self.phases.append)
-        fallback.register(player_backups(play_info()))
+        fallback.register(prepare_player_info(play_info())[1])
         return fallback
 
     def test_certificate_failure_keeps_headers_range_and_same_quality(self):
@@ -130,28 +130,66 @@ class BackupTests(unittest.TestCase):
         finally:
             response.close()
 
-    def test_malformed_backup_lists_are_rejected_before_network_access(self):
+    def test_malformed_backup_lists_do_not_hide_valid_primary(self):
         for invalid in (123, {'url': BACKUP}):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+            with self.subTest(invalid=invalid):
                 data = play_info()
                 data['dash']['audio'][0]['backupUrl'] = invalid
-                player_backups(data)
+                self.assertEqual(prepare_player_info(data)[1], {PRIMARY: ((PRIMARY,), 'audio')})
 
     def test_validates_primary_and_every_backup_before_any_request(self):
         for unsafe in ('http://127.0.0.1/private', 'https://bilivideo.com.evil.invalid/a',
                        'https://user:pass@backup.bilivideo.com/a', 'https://backup.bilivideo.com:444/a', 'file:///a'):
-            with self.subTest(url=unsafe), self.assertRaises(ValueError):
+            with self.subTest(url=unsafe):
                 data = play_info()
-                data['dash']['audio'][0]['backupUrl'] = [unsafe]
-                browser_bilibili('https://www.bilibili.com/video/BVfixture',
-                                 {'videoId': 'BVfixture', 'playInfo': data}, None)
+                row = data['dash']['audio'][0]
+                row['backupUrl'] = [unsafe, BACKUP]
+                self.assertEqual(prepare_player_info(data)[1], {PRIMARY: ((PRIMARY, BACKUP), 'audio')})
+                row.update(baseUrl=unsafe, backupUrl=[unsafe])
+                with self.assertRaisesRegex(ValueError, '没有可用的媒体地址'):
+                    browser_bilibili('https://www.bilibili.com/video/BVfixture',
+                                     {'videoId': 'BVfixture', 'playInfo': data}, None)
         self.assertEqual(media_url('http://backup.bilivideo.com:80/a?q=1'), 'https://backup.bilivideo.com/a?q=1')
 
     def test_duplicate_backups_and_aliases_keep_one_format_and_do_not_probe(self):
         data = play_info()
         data['dash']['audio'][0]['backup_url'] = [BACKUP, PRIMARY, LAST]
-        self.assertEqual(player_backups(data)[PRIMARY][0], (PRIMARY, BACKUP, LAST))
+        self.assertEqual(prepare_player_info(data)[1][PRIMARY][0], (PRIMARY, BACKUP, LAST))
         self.assertEqual([f['format_id'] for f in BiliBiliBackupIE().extract_formats(data)], ['30280'])
+
+    def test_mcdn_port_only_skips_bad_addresses_in_each_track(self):
+        blocked = 'https://node.mcdn.bilivideo.cn:8082'
+        video = 'https://backup.bilivideo.cn/720p.m4s'
+        other = 'https://backup.bilivideo.cn/1080p.m4s'
+        data = {'dash': {'video': [
+            {'id': 64, 'baseUrl': blocked + '/720p', 'backupUrl': [video], 'height': 720},
+            {'id': 80, 'base_url': other, 'height': 1080},
+            {'id': 16, 'baseUrl': blocked + '/360p'}], 'audio': [
+            {'id': 30232, 'base_url': blocked + '/audio', 'backup_url': [BACKUP, LAST]}]}}
+        ydl = mock.Mock()
+        ydl._bilibili_media_fallback = self.fallback(mock.Mock())
+        info = browser_bilibili('https://www.bilibili.com/video/BVfixture',
+                                {'videoId': 'BVfixture', 'playInfo': data}, ydl)
+        formats = {f['format_id']: f['url'] for f in info['formats']}
+        self.assertEqual(formats, {'64': video, '80': other, '30232': BACKUP})
+        self.assertEqual(ydl._bilibili_media_fallback.streams[BACKUP], ((BACKUP, LAST), 'audio'))
+        self.assertEqual(data['dash']['video'][0]['baseUrl'], blocked + '/720p')
+        ydl.urlopen.assert_not_called()
+
+    def test_special_audio_tracks_use_their_own_backups(self):
+        data = {'dash': {'dolby': {'audio': [{'id': 30250, 'backupUrl': BACKUP}]},
+                         'flac': {'audio': {'id': 30251, 'backup_url': LAST}}}}
+        self.assertEqual([(f['format_id'], f['url']) for f in BiliBiliBackupIE().extract_formats(data)],
+                         [('30250', BACKUP), ('30251', LAST)])
+
+    def test_durl_preserves_every_fragment_or_skips_the_whole_format(self):
+        data = play_info()
+        data['durl'] = [{'url': BACKUP}, {'url': 'https://node.mcdn.bilivideo.cn:8082/part2', 'backup_url': [LAST]}]
+        formats = BiliBiliBackupIE().extract_formats(data)
+        self.assertEqual([f['url'] for f in formats[-1]['fragments']], [BACKUP, LAST])
+        del data['durl'][1]['backup_url']
+        self.assertEqual([f['url'] for f in BiliBiliBackupIE().extract_formats(data)], [PRIMARY])
+        self.assertEqual(set(prepare_player_info(data)[1]), {PRIMARY})
 
 
 class DownloadIntegrationTests(unittest.TestCase):
@@ -202,10 +240,14 @@ class DownloadIntegrationTests(unittest.TestCase):
             thread.join(2)
         self.addCleanup(cleanup)
 
-    def download(self):
+    def download(self, *, blocked_primaries=False):
         data = play_info()
         data['dash']['video'] = [{'id': 100029, 'baseUrl': 'https://video.bilivideo.com/100029.m4s',
             'mimeType': 'video/mp4', 'codecs': 'avc1', 'width': 256, 'height': 144, 'frameRate': '10'}]
+        if blocked_primaries:
+            video = data['dash']['video'][0]
+            video.update(backupUrl=[video['baseUrl']], baseUrl='https://node.mcdn.bilivideo.cn:8082/video')
+            data['dash']['audio'][0]['baseUrl'] = 'https://node.mcdn.bilivideo.cn:8082/audio'
         context = {'videoId': 'BVfixture', 'video': {'title': 'fixture', 'duration': 1}, 'playInfo': data}
         worker = Collector({'url': 'https://www.bilibili.com/video/BVfixture', 'context': context,
                             'formatId': '100029', 'settings': {'saveDir': str(self.folder)}},
@@ -242,6 +284,10 @@ class DownloadIntegrationTests(unittest.TestCase):
         self.assertFalse(any(path == '/video' for path, *_ in self.requests))
         self.assertEqual([path for path, *_ in self.requests], ['certificate', 'certificate', '/audio'])
         self.assertTrue(any(event['status'] == 'video-finished' and event['percent'] == 47.5 for event in progress))
+
+    def test_blocked_primaries_use_validated_backups_and_merge_with_audio(self):
+        self.download(blocked_primaries=True)
+        self.assertEqual([path for path, *_ in self.requests], ['/video', 'certificate', '/audio'])
 
     def test_audio_partial_resumes_through_backups_without_appending_wrong_bytes(self):
         (self.folder / 'fixture [BVfixture_p1].f30280.m4a.part').write_bytes(self.audio[:1024])
