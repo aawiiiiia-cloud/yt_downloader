@@ -12,6 +12,7 @@ let clearingHistory = false;
 const previews = new Map(), pendingDownloads = new Map();
 const drafts = new Map();
 let tabsSignature = '';
+let editingAddress = false;
 let previewObserver;
 function setLoading(element, loading) {
   element.classList.toggle('is-loading', !!loading);
@@ -238,15 +239,31 @@ function renderTasks() {
   $('clear-history').disabled = clearingHistory || !state.tasks.some(task => !task.recovering && ['completed', 'failed', 'cancelled'].includes(task.status));
   window.collectorRenderTasks($('tasks'), state.tasks, { openedLogs, folderErrors, openingFolders });
 }
+function pageAddress(value) {
+  if (!/^https?:/.test(value)) return '';
+  if (!value.includes('modal_id=')) return value;
+  try {
+    const url = new URL(value);
+    if (!['https://www.douyin.com', 'https://douyin.com'].includes(url.origin) || url.username || url.password) return value;
+    if (url.pathname !== '/' && !/^\/(?:search|jingxuan|discover|recommend|follow|friend|user|channel|hot|video)(?:\/|$)/.test(url.pathname)) return value;
+    const ids = url.searchParams.getAll('modal_id');
+    if (ids.length === 1 && /^\d{1,20}$/.test(ids[0])) return `https://www.douyin.com/video/${ids[0]}`;
+  } catch { /* Keep the original address when a modal cannot be identified. */ }
+  return value;
+}
 function render(next) {
   const previousError = state?.error;
   const previousGroup = state?.activeGroup;
+  if (state?.activeTabId !== next.activeTabId) editingAddress = false;
   saveDraft();
   state = next;
   window.collectorLayout.load(state.settings.panelWidth);
   selectedSite = state.activeGroup;
   renderBrowserTabs();
-  if (document.activeElement !== $('address')) $('address').value = /^https?:/.test(state.url) ? state.url : '';
+  if (!editingAddress || document.activeElement !== $('address')) {
+    const address = pageAddress(state.url);
+    if ($('address').value !== address) $('address').value = address;
+  }
   $('page-status').textContent = state.loading ? '网页加载中…' : state.title || '开始浏览';
   setLoading($('page-status'), state.loading);
   $('site-label').textContent = names[state.site] || '通用浏览';
@@ -314,7 +331,9 @@ function fillSettings() {
   $('global-concurrency').value = state.settings.globalConcurrency;
   $('site-concurrency').value = state.settings.siteConcurrency;
 }
-$('address-form').addEventListener('submit', event => { event.preventDefault(); notify(''); call('navigate', { url: $('address').value }); });
+$('address').addEventListener('input', () => { editingAddress = true; });
+$('address').addEventListener('blur', () => { editingAddress = false; });
+$('address-form').addEventListener('submit', event => { event.preventDefault(); editingAddress = false; notify(''); call('navigate', { url: $('address').value }); });
 for (const action of ['back', 'forward', 'reload']) $(action).addEventListener('click', () => call(action));
 $('parse').addEventListener('click', () => { notify(''); call(state?.parsing ? 'cancel-inspect' : 'inspect'); });
 document.querySelectorAll('[data-site]').forEach(button => button.addEventListener('click', () => { notify(''); call('switch-site', { site: button.dataset.site }); }));

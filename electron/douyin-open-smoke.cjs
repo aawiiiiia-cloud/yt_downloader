@@ -12,7 +12,21 @@ async function run(collector, check, until, wait) {
   const navigated = () => navigations++;
   const ids = () => webContents.getAllWebContents().map(value => value.id).sort((a,b) => a-b).join(',');
   const spa = async url => { await web.mainFrame.executeJavaScript(`history.pushState({}, '', ${JSON.stringify(url)})`); await wait(100); };
+  const expectAddress = async (expected, actual) => {
+    await until(async () => (await collector.window.webContents.executeJavaScript(`document.getElementById('address').value`)) === expected, 'Douyin address bar did not update: ' + expected);
+    check('displaying ' + expected + ' preserves the underlying page', web.getURL() === actual);
+  };
   try {
+    const search = 'https://www.douyin.com/jingxuan/search/minimax?type=general';
+    await spa(search);
+    await expectAddress(search, search);
+    for (const id of [first, second]) {
+      const modal = `${search}&modal_id=${id}`;
+      await spa(modal);
+      await expectAddress(`https://www.douyin.com/video/${id}`, modal);
+    }
+    await web.mainFrame.executeJavaScript('history.go(-2)');
+    await expectAddress(search, search);
     await spa('https://www.douyin.com/jingxuan');
     tab.douyinPage.remember({ aweme_list: [
       { ...detail, aweme_id: first, desc: '列表预加载视频 A' },
