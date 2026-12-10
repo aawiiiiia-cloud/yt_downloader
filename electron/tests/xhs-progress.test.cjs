@@ -117,6 +117,21 @@ test('XHS ready-page parsing reads once and passes the existing note to Python',
   assert.equal(reads,1);assert.equal(requests[0].context,noteContext);
   assert.equal(tab.state.result,result);assert.equal(tab.state.parsing,false);
 });
+test('XHS manual quality uses the private inspection receipt, never renderer hints or persisted CDN URLs',async()=>{
+  const {app,tab,result,requests}=inspectionFixture(async()=>noteContext);
+  const link=tab.view.webContents.getURL(), id=noteContext.noteId;
+  result.items=[{url:link,id,kind:'video',title:'clip',formats:[{id:'2',width:1280,height:720,fps:60,ext:'mp4',video:true,audio:true}]}];
+  const media={id,formats:[{url:'https://video.xhscdn.com/private-signed-stream'}]};
+  result.xhsMedia=media;
+  await app.inspect(tab);
+  assert.equal(requests[0].captureXhsMedia,true);
+  assert.ok(!JSON.stringify(tab.state.result).includes('private-signed-stream'));
+  app.settings={saveDir:__dirname,imageFormat:'original'};
+  app.queue={tasks:[],add(spec,_title,recovery){return {spec,recovery};}};
+  const {spec,recovery}=await app.download({inspectionId:tab.state.inspectionId,itemIndex:0,formatId:'2',xhsMedia:{},xhsQuality:{height:1}});
+  assert.equal(spec.xhsMedia,media);assert.equal(spec.xhsQuality.height,720);assert.equal(spec.xhsQuality.fps,60);
+  assert.ok(recovery && !JSON.stringify(recovery).includes('private-signed-stream'));
+});
 test('XHS a briefly empty page is polled rather than immediately fetched again',async()=>{
   let reads=0;
   const {app,tab,requests}=inspectionFixture(async()=>++reads===1?null:noteContext);

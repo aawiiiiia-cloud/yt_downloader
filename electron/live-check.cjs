@@ -165,9 +165,10 @@ async function run(collector, profile) {
           }
           if (process.env.YT_COLLECTOR_TEST_DOWNLOAD === '1' && result.parsed) {
             const item = collector.state.result.items[itemIndex];
-            const formats = (item.formats || []).filter(f => f.video && f.height && f.height <= maxHeight).sort((a,b) => a.height-b.height);
+            const exact = process.env.YT_COLLECTOR_TEST_EXACT_HEIGHT === '1';
+            const formats = (item.formats || []).filter(f => f.video && f.height && (exact ? f.height === maxHeight : f.height <= maxHeight)).sort((a,b) => a.height-b.height);
             const format = formats.find(f => f.audio) || formats[0];
-            if (item.kind !== 'images' && !format) throw new Error(`没有 ${maxHeight}p 或以下的小样本画质，不执行下载`);
+            if (item.kind !== 'images' && !format) throw new Error(exact ? `本次解析未列出 ${maxHeight}p，不以其他画质替代` : `没有 ${maxHeight}p 或以下的小样本画质，不执行下载`);
             const expectedSize = format?.size || (format?.bitrate * 1000 * item.duration / 8);
             if (expectedSize > 64000000) throw new Error('该验收画质预计超过 64 MB，不执行样本下载');
             const indices = item.kind === 'images' ? (process.env.YT_COLLECTOR_TEST_ALL_IMAGES === '1' ? item.images.map(image => image.index) : [item.images[0].index]) : [];
@@ -196,8 +197,21 @@ print(json.dumps({'decodedImages':images,'bytes':sum(i['bytes'] for i in images)
               const file = fs.readdirSync(collector.settings.saveDir).find(name => /\.(mp4|webm|mkv)$/.test(name));
               if (!file) throw new Error('没有生成完整视频文件');
               const fullPath = path.join(collector.settings.saveDir, file);
-              execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', fullPath, '-f', 'null', '-'], { timeout: 30000, windowsHide: true });
-              result.downloaded = true; result.decoded = true; result.bytes = fs.statSync(fullPath).size;
+              result.downloaded = true;
+              result.bytes = fs.statSync(fullPath).size;
+              let decodeTimeout = 30000;
+              if (site === 'xiaohongshu') {
+                const {streams, format: container} = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', fullPath], {encoding:'utf8', windowsHide:true}));
+                decodeTimeout = Math.min(600000, Math.max(60000, Math.ceil((Number(container?.duration) || 30) * 3000)));
+                const v = streams.find(s => s.codec_type === 'video' && !s.disposition?.attached_pic);
+                const a = streams.find(s => s.codec_type === 'audio');
+                const [num, den] = (v?.avg_frame_rate || '0/1').split('/').map(Number);
+                if (!file.endsWith('.mp4') || !v || !a || (format.width && v.width !== format.width) || v.height !== format.height ||
+                    (format.fps && !(Math.abs(num / den - format.fps) < 0.5))) throw new Error('成片音视频轨或画质与所选规格不符');
+                result.media = {width:v.width, height:v.height, fps:num / den, video:v.codec_name, audio:a.codec_name};
+              }
+              execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', fullPath, ...(site === 'xiaohongshu' ? ['-map','0:v:0','-map','0:a:0'] : []), '-f', 'null', '-'], { timeout: decodeTimeout, windowsHide: true });
+              result.decoded = true;
               result.sha256 = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex');
             }
           }

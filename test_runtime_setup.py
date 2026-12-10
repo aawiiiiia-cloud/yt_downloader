@@ -175,7 +175,16 @@ class RuntimeSetupTests(unittest.TestCase):
             self.assertNotEqual(task.returncode,0)
             self.assertFalse((tools/'escape.txt').exists())
             self.assertFalse((root/'escape.txt').exists())
-            self.assertIn('越界路径',task.stdout.decode('utf-8',errors='replace'))
+            try:
+                output = task.stdout.decode('utf-8')
+            except UnicodeDecodeError:
+                output = task.stdout.decode('oem', errors='replace')
+            if '系统安全策略限制' in output:
+                mode = subprocess.run([str(powershell), '-NoProfile', '-NonInteractive', '-Command',
+                    '$ExecutionContext.SessionState.LanguageMode'], check=True, capture_output=True, timeout=10)
+                if mode.stdout.strip() == b'ConstrainedLanguage':
+                    self.skipTest('System policy prevents recovery from reaching archive validation')
+            self.assertIn('越界路径',output)
 
     def make_cached_fixture(self, root):
         code=root/'代码';tools=root/'依赖工具';code.mkdir();tools.mkdir()

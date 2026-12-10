@@ -746,11 +746,13 @@ class CollectorApp {
         if (context && ticket === tab.sequence && !tab.closed) tab.douyinPage?.remember(context.detail);
       }
       if (ticket !== tab.sequence || tab.closed || this.closing) return;
-      tab.parseTask = this.withCookies({ command: 'inspect', url, context, settings: { ...this.settings } },
+      tab.parseTask = this.withCookies({ command: 'inspect', url, context, captureXhsMedia: siteForUrl(url) === 'xiaohongshu', settings: { ...this.settings } },
         (type, data) => { if (ticket === tab.sequence && type === 'log') this.log(data, tab); });
       const result = await tab.parseTask.promise;
+      const xhsMedia = result.xhsMedia;
+      delete result.xhsMedia; // CDN URLs belong to this in-memory receipt, not renderer state or history.
       if (ticket !== tab.sequence || tab.closed || this.closing) return;
-      const id = randomUUID(); this.cache.set(id, { result, context, url });
+      const id = randomUUID(); this.cache.set(id, { result, context, url, xhsMedia });
       Object.assign(state, { result, inspectionId: id, error: '' });
       outcome = '完成';
     } catch (error) {
@@ -910,11 +912,16 @@ class CollectorApp {
     const indices = Array.isArray(data.indices) ? data.indices.filter(i => item.images?.some(image => image.index === i)) : [];
     if (item.kind === 'images' && !indices.length) throw new Error('请至少选择一张图片');
     const formatId = String(data.formatId || '');
-    if (formatId && !item.formats?.some(format => format.id === formatId)) throw new Error('该画质已失效，请重新解析');
+    const selected = item.formats?.find(format => format.id === formatId);
+    if (formatId && !selected) throw new Error('该画质已失效，请重新解析');
     if (this.queue.tasks.filter(t => ['queued', 'running', 'cancelling'].includes(t.status)).length >= 50) throw new Error('队列已满，请等待已有任务完成');
     const spec={ command: 'download', url: item.url, kind: item.kind, context: external?.context || snapshot.context,
       mediaId: item.mediaId, referrer: snapshot.result.site === 'behance' ? snapshot.url : undefined,
-      indices, formatId, formatHasAudio: !!item.formats?.find(format => format.id === formatId)?.audio,
+      indices, formatId, formatHasAudio: !!selected?.audio,
+      ...(selected && snapshot.result.site === 'xiaohongshu' && !data.audioOnly ? {
+        xhsQuality: { width: selected.width, height: selected.height, fps: selected.fps },
+        xhsMedia: snapshot.xhsMedia?.id === item.id ? snapshot.xhsMedia : undefined,
+      } : {}),
       originalSourceHints: snapshot.result.site === 'xiaohongshu' && item.kind === 'images' ?
         this.assets.sourceHints(item.images.filter(image => indices.includes(image.index))
           .flatMap(image => [image.url, ...(image.fallback_urls || [])])) : undefined,
@@ -1144,7 +1151,13 @@ class CollectorApp {
       }
       if (!['original', 'jpg', 'png', 'webp'].includes(data.imageFormat)) throw new Error('图片格式无效');
       const saveDir = data.saveDir ?? this.settings.saveDir;
-      if (typeof saveDir !== 'string' || !path.isAbsolute(saveDir) || !fs.statSync(saveDir).isDirectory())
+      const defaultDir = path.join(os.homedir(), 'Downloads');
+      let valid = false;
+      if (typeof saveDir === 'string' && path.isAbsolute(saveDir)) {
+        try { valid = fs.statSync(saveDir).isDirectory(); }
+        catch (error) { valid = error.code === 'ENOENT' && saveDir === defaultDir && saveDir === this.settings.saveDir; }
+      }
+      if (!valid)
         throw new Error('\u8bf7\u9009\u62e9\u6709\u6548\u7684\u4fdd\u5b58\u76ee\u5f55');
       const limits = concurrencySettings({
         globalConcurrency: data.globalConcurrency ?? this.settings.globalConcurrency,

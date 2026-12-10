@@ -253,6 +253,19 @@ vm.runInNewContext(fs.readFileSync(mainPath, 'utf8'), {
   AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
 }, { filename: mainPath });
 const { CollectorApp } = exported.exports;
+test('saving preferences tolerates only an unchanged, not-yet-created default download directory', async t => {
+  const home = temporary(t), saveDir = path.join(home, 'Downloads');
+  t.mock.method(os, 'homedir', () => home);
+  const app = Object.assign(Object.create(CollectorApp.prototype), {settings:{saveDir,globalConcurrency:2,siteConcurrency:1},
+    queue:{setLimits(){}},tabs:{rows:[]},applyProxy:async()=>{},persist:()=>true,publish(){}});
+  await app.invoke('settings',{saveDir,imageFormat:'png'});
+  assert.equal(app.settings.imageFormat,'png'); assert.equal(fs.existsSync(saveDir),false);
+  for (const invalid of [path.join(home,'missing'), 'relative'])
+    await assert.rejects(app.invoke('settings',{saveDir:invalid,imageFormat:'jpg'}),/有效的保存目录/);
+  fs.writeFileSync(saveDir,'file');
+  await assert.rejects(app.invoke('settings',{imageFormat:'jpg'}),/有效的保存目录/);
+  assert.equal(app.settings.imageFormat,'png');
+});
 test('task context tolerates legacy specs without output settings', () => {
   const queue = new DownloadQueue(() => {}, () => {});
   queue.tasks = [

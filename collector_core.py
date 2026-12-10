@@ -530,7 +530,11 @@ class Collector:
             raise RuntimeError("当前页面没有可解析的视频条目")
         if not any(item.get("formats") for item in items):
             raise RuntimeError("尚未取得可下载画质，请等待左侧播放器加载，或登录后重新解析")
-        return {"site": site_for_url(url), "url": url, "items": items}
+        result = {"site": site_for_url(url), "url": url, "items": items}
+        if result['site'] == 'xiaohongshu' and self.request.get('captureXhsMedia') and entries is None:
+            from xhs_video import media_snapshot
+            result['xhsMedia'] = media_snapshot(data, url)
+        return result
 
     def download(self) -> dict:
         self.output_files = []
@@ -598,6 +602,9 @@ class Collector:
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", identifier):
                 raise ValueError("画质标识无效，请重新解析")
             options["format"] = selected_video_format(url, identifier, bool(self.request.get('formatHasAudio')))
+        if site_for_url(url) == 'xiaohongshu' and not settings.get('audioOnly'):
+            from xhs_video import download_video
+            return download_video(self, url, folder, options, identifier)
         with yt_dlp.YoutubeDL(options) as ydl:
             self.configure_extractors(ydl, url)
             self.configure_media_progress(ydl)
